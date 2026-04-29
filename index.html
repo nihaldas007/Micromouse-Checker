@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Micromouse Remote Router</title>
+    <style>
+        :root {
+            --cell-size: clamp(20px, 90vw / 13, 45px);
+            --wall-color: #ff3333;
+            --wall-thickness: clamp(2px, 0.8vw, 4px);
+            --grid-line: #444444;
+        }
+        body { font-family: 'Segoe UI', Tahoma, sans-serif; background-color: #121212; color: #ffffff; display: flex; justify-content: center; align-items: flex-start; min-height: 100vh; margin: 0; padding: 15px 10px; box-sizing: border-box; overscroll-behavior: none; }
+        .container { display: flex; flex-direction: column; align-items: center; gap: 15px; width: 100%; max-width: 600px; }
+        h2 { margin: 0; font-size: clamp(1.2rem, 5vw, 1.5rem); text-align: center; color: #4ade80; }
+        .maze { display: grid; grid-template-columns: repeat(13, var(--cell-size)); grid-template-rows: repeat(13, var(--cell-size)); background-color: #1e1e1e; border: var(--wall-thickness) solid var(--wall-color); box-shadow: 0 0 20px rgba(0,0,0,0.5); touch-action: manipulation; }
+        .cell { width: var(--cell-size); height: var(--cell-size); box-sizing: border-box; border: 1px dashed var(--grid-line); display: flex; justify-content: center; align-items: center; position: relative; cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent; }
+        .cell-number { font-size: clamp(8px, 2.5vw, 14px); color: #666; font-weight: bold; pointer-events: none; }
+        .selected-path { background-color: rgba(52, 152, 219, 0.4); box-shadow: inset 0 0 10px rgba(52, 152, 219, 0.6); }
+        .selected-path .cell-number { color: #ffffff; }
+        .current-head { background-color: rgba(46, 204, 113, 0.8); box-shadow: inset 0 0 15px rgba(46, 204, 113, 1); border: 2px solid #2ecc71; z-index: 5; }
+        .current-head .cell-number { color: #fff; font-size: clamp(10px, 3vw, 16px); }
+        .output-container { width: 100%; display: flex; flex-direction: column; gap: 10px; }
+        textarea { width: 100%; height: 120px; background-color: #0d0d0d; color: #4ade80; border: 1px solid #555; border-radius: 4px; padding: 10px; font-family: monospace; font-size: 14px; resize: vertical; box-sizing: border-box; }
+        .controls { display: flex; gap: 10px; flex-wrap: wrap; }
+        button { padding: 12px 15px; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; color: white; flex: 1; font-size: 14px; touch-action: manipulation; }
+        .btn-return { background-color: #9b59b6; flex-basis: 100%; font-size: 16px; padding: 15px;} 
+        .btn-undo { background-color: #f39c12; }
+        .btn-clear { background-color: #ff3333; }
+        
+        .network-panel { display: flex; gap: 10px; background-color: #1e1e1e; padding: 15px; border-radius: 6px; border: 1px solid #333; margin-top: 5px; box-sizing: border-box; }
+        .network-panel input { flex: 2; padding: 12px; background-color: #333; border: 1px solid #555; color: white; border-radius: 4px; font-family: monospace; font-size: 16px; box-sizing: border-box; text-align: center;}
+        .btn-upload { flex: 1; background-color: #3498db; font-size: 16px; }
+        @media (max-width: 500px) { .network-panel { flex-direction: column; } .network-panel input { text-align: center; } .btn-upload { padding: 15px; } }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>Micromouse Remote Router</h2>
+        <div class="maze" id="maze"></div>
+        <div class="output-container">
+            <textarea id="array-output" readonly>Search Array: { }&#10;Solve Array: { }</textarea>
+            <div class="controls">
+                <button class="btn-return" id="return-btn">Target Reached: Auto-Return to 0</button>
+                <button class="btn-undo" id="undo-btn">Undo</button>
+                <button class="btn-clear" id="clear-btn">Clear All</button>
+            </div>
+            <div class="network-panel">
+                <input type="text" id="esp-ip" value="192.168.4.1" placeholder="ESP32 IP">
+                <button class="btn-upload" id="upload-btn">Upload to ESP32-S3</button>
+            </div>
+        </div>
+    </div>
+    <script>
+        document.addEventListener("DOMContentLoaded", () => {
+            const mazeContainer = document.getElementById("maze");
+            const outputBox = document.getElementById("array-output");
+            const clearBtn = document.getElementById("clear-btn");
+            const undoBtn = document.getElementById("undo-btn");
+            const returnBtn = document.getElementById("return-btn");
+            const uploadBtn = document.getElementById("upload-btn");
+            const espIpInput = document.getElementById("esp-ip");
+            
+            const gridSize = 13; const totalCells = gridSize * gridSize;
+            let pathSequence = []; let history = []; 
+
+            function calculateForwardPath(startIdx, endIdx) {
+                if (startIdx === endIdx) return [startIdx];
+                const exploredCells = new Set(pathSequence);
+                let distances = new Array(totalCells).fill(Infinity);
+                let previous = new Array(totalCells).fill(null);
+                let unvisited = new Set();
+                for (let i = 0; i < totalCells; i++) unvisited.add(i);
+                distances[startIdx] = 0;
+
+                while (unvisited.size > 0) {
+                    let currentCell = null; let minDistance = Infinity;
+                    for (let node of unvisited) {
+                        if (distances[node] < minDistance) { minDistance = distances[node]; currentCell = node; }
+                    }
+                    if (currentCell === null || currentCell === endIdx) break; 
+                    unvisited.delete(currentCell);
+
+                    let neighbors = [];
+                    if (currentCell + gridSize < totalCells) neighbors.push(currentCell + gridSize); 
+                    if (currentCell - gridSize >= 0) neighbors.push(currentCell - gridSize); 
+                    if (currentCell % gridSize !== 0) neighbors.push(currentCell - 1); 
+                    if ((currentCell + 1) % gridSize !== 0) neighbors.push(currentCell + 1); 
+
+                    for (let n of neighbors) {
+                        if (unvisited.has(n)) {
+                            let edgeCost = exploredCells.has(n) ? 1 : 100; 
+                            let alt = distances[currentCell] + edgeCost;
+                            if (alt < distances[n]) { distances[n] = alt; previous[n] = currentCell; }
+                        }
+                    }
+                }
+                let path = []; let curr = endIdx;
+                if (previous[curr] !== null || curr === startIdx) {
+                    while (curr !== null) { path.unshift(curr); curr = previous[curr]; }
+                }
+                return path;
+            }
+
+            function calculateStrictReturnPath(startIdx, endIdx, allowedCells) {
+                if (startIdx === endIdx) return [startIdx];
+                let distances = new Array(totalCells).fill(Infinity);
+                let previous = new Array(totalCells).fill(null);
+                let unvisited = new Set(allowedCells); 
+                if (!unvisited.has(endIdx)) unvisited.add(endIdx);
+                if (!unvisited.has(startIdx)) unvisited.add(startIdx);
+                distances[startIdx] = 0;
+
+                while (unvisited.size > 0) {
+                    let currentCell = null; let minDistance = Infinity;
+                    for (let node of unvisited) {
+                        if (distances[node] < minDistance) { minDistance = distances[node]; currentCell = node; }
+                    }
+                    if (currentCell === null || currentCell === endIdx) break; 
+                    unvisited.delete(currentCell);
+
+                    let neighbors = [];
+                    if (currentCell + gridSize < totalCells) neighbors.push(currentCell + gridSize); 
+                    if (currentCell - gridSize >= 0) neighbors.push(currentCell - gridSize); 
+                    if (currentCell % gridSize !== 0) neighbors.push(currentCell - 1); 
+                    if ((currentCell + 1) % gridSize !== 0) neighbors.push(currentCell + 1); 
+
+                    for (let n of neighbors) {
+                        if (unvisited.has(n)) {
+                            let alt = distances[currentCell] + 1; 
+                            if (alt < distances[n]) { distances[n] = alt; previous[n] = currentCell; }
+                        }
+                    }
+                }
+                let path = []; let curr = endIdx;
+                if (previous[curr] !== null || curr === startIdx) {
+                    while (curr !== null) { path.unshift(curr); curr = previous[curr]; }
+                }
+                return path;
+            }
+
+            function getSolveArray() {
+                if (pathSequence.length === 0) return [];
+                if (pathSequence[pathSequence.length - 1] === 0) {
+                    for (let i = pathSequence.length - 2; i >= 0; i--) {
+                        if (pathSequence[i] === pathSequence[i + 1]) {
+                            let returnJourney = pathSequence.slice(i + 1);
+                            return returnJourney.reverse();
+                        }
+                    }
+                }
+                const exploredCells = new Set(pathSequence);
+                const currentHead = pathSequence[pathSequence.length - 1];
+                return calculateStrictReturnPath(0, currentHead, exploredCells);
+            }
+
+            function updateVisuals() {
+                document.querySelectorAll(".cell").forEach(c => c.classList.remove("selected-path", "current-head"));
+                pathSequence.forEach(id => document.getElementById(`cell-${id}`).classList.add("selected-path"));
+                if (pathSequence.length > 0) document.getElementById(`cell-${pathSequence[pathSequence.length - 1]}`).classList.add("current-head");
+                
+                const solveArr = getSolveArray();
+
+                if (pathSequence.length === 0) {
+                    outputBox.value = "Search Array: { }\nSolve Array: { }";
+                } else {
+                    outputBox.value = `Search Array: { ${pathSequence.join(", ")} }\nSolve Array: { ${solveArr.join(", ")} }`;
+                }
+            }
+
+            for (let y = 0; y < gridSize; y++) {
+                for (let x = 0; x < gridSize; x++) {
+                    const visualY = (gridSize - 1) - y; const cellIndex = visualY * gridSize + x; 
+                    const cell = document.createElement("div"); cell.classList.add("cell"); cell.id = `cell-${cellIndex}`;
+                    const numberSpan = document.createElement("span"); numberSpan.classList.add("cell-number"); numberSpan.innerText = cellIndex;
+                    cell.appendChild(numberSpan);
+
+                    cell.addEventListener("click", () => {
+                        const target = cellIndex;
+                        if (pathSequence.length === 0) { history.push([...pathSequence]); pathSequence.push(target); } 
+                        else {
+                            const lastCell = pathSequence[pathSequence.length - 1];
+                            if (lastCell === target) return; 
+                            const newPath = calculateForwardPath(lastCell, target);
+                            if (newPath.length > 1) {
+                                history.push([...pathSequence]); 
+                                const prevCell = pathSequence.length >= 2 ? pathSequence[pathSequence.length - 2] : -1;
+                                if (newPath[1] === prevCell) pathSequence.push(...newPath);
+                                else pathSequence.push(...newPath.slice(1));
+                            }
+                        }
+                        updateVisuals();
+                    });
+                    mazeContainer.appendChild(cell);
+                }
+            }
+
+            returnBtn.addEventListener("click", () => {
+                if (pathSequence.length === 0) return;
+                const currentHead = pathSequence[pathSequence.length - 1];
+                if (currentHead === 0) return; 
+                history.push([...pathSequence]); pathSequence.push(currentHead);
+                const returnPath = calculateStrictReturnPath(currentHead, 0, new Set(pathSequence));
+                if (returnPath.length > 1) { pathSequence.push(...returnPath.slice(1)); updateVisuals(); } 
+                else { alert("Error finding return path!"); pathSequence.pop(); }
+            });
+
+            clearBtn.addEventListener("click", () => { history.push([...pathSequence]); pathSequence = []; updateVisuals(); });
+            undoBtn.addEventListener("click", () => { if (history.length > 0) { pathSequence = history.pop(); updateVisuals(); } });
+
+            // --- REVERTED TO PREVIOUS UPLOAD SYSTEM ---
+            uploadBtn.addEventListener("click", () => {
+                if (pathSequence.length === 0) { alert("Map a path first."); return; }
+                const ipAddress = espIpInput.value.trim();
+                if (!ipAddress) { alert("Enter the ESP32 IP."); return; }
+
+                uploadBtn.innerText = "Uploading..."; uploadBtn.disabled = true;
+
+                const solveArr = getSolveArray();
+                
+                // Creates a flat array: ["Start", 0, 1, 2, "Solve", 0, 1, "End"]
+                const payload = ["Start", ...pathSequence, "Solve", ...solveArr, "End"];
+
+                fetch(`http://${ipAddress}/upload`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload) 
+                })
+                .then(res => { if (!res.ok) throw new Error("HTTP " + res.status); return res.text(); })
+                .then(text => alert("✅ " + text))
+                .catch(err => { console.error(err); alert("❌ Upload failed. Ensure you are connected to the ESP32's WiFi."); })
+                .finally(() => { uploadBtn.innerText = "Upload to ESP32-S3"; uploadBtn.disabled = false; });
+            });
+        });
+    </script>
+</body>
+</html>
